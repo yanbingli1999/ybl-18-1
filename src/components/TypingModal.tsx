@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useGameStore } from '@/store/gameStore';
 import { SERVICE_CONFIG, type ServiceType } from '@/types';
 import { evaluateTyping, getQualityStars } from '@/utils/typingEvaluator';
-import { X, Zap, Target, Clock, Star } from 'lucide-react';
+import { X, Zap, Target, Clock, Star, SkipForward } from 'lucide-react';
 
 export default function TypingModal() {
   const { activeService, setActiveService, completeService, getRandomPhrase, checkedInCats } = useGameStore();
@@ -12,7 +12,16 @@ export default function TypingModal() {
   const [isCompleted, setIsCompleted] = useState(false);
   const [result, setResult] = useState<{ wpm: number; accuracy: number; quality: 1 | 2 | 3; recovery: number; timeMs: number } | null>(null);
   const [currentPhrase, setCurrentPhrase] = useState<ReturnType<typeof getRandomPhrase> | null>(null);
+  const [elapsed, setElapsed] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const timerRef = useRef<number | null>(null);
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     if (activeService) {
@@ -22,9 +31,37 @@ export default function TypingModal() {
       setStartTime(null);
       setIsCompleted(false);
       setResult(null);
-      setTimeout(() => inputRef.current?.focus(), 100);
+      setElapsed(0);
+      clearTimer();
+      setTimeout(() => inputRef.current?.focus(), 80);
     }
-  }, [activeService, getRandomPhrase]);
+    return clearTimer;
+  }, [activeService, getRandomPhrase, clearTimer]);
+
+  useEffect(() => {
+    if (startTime && !isCompleted) {
+      clearTimer();
+      timerRef.current = window.setInterval(() => {
+        setElapsed(Math.floor((Date.now() - startTime) / 1000));
+      }, 100);
+      return clearTimer;
+    }
+  }, [startTime, isCompleted, clearTimer]);
+
+  const finishTyping = useCallback((value: string, phrase: typeof currentPhrase, start: number | null) => {
+    if (!phrase) return;
+    clearTimer();
+    const timeSpent = start ? Date.now() - start : 1000;
+    const evalResult = evaluateTyping(value, phrase.text, timeSpent, phrase.difficulty);
+    setResult({
+      wpm: evalResult.wpm,
+      accuracy: evalResult.accuracy,
+      quality: evalResult.quality,
+      recovery: evalResult.recovery,
+      timeMs: timeSpent,
+    });
+    setIsCompleted(true);
+  }, [clearTimer]);
 
   if (!activeService || !currentPhrase) return null;
 
@@ -35,34 +72,22 @@ export default function TypingModal() {
   const handleInputChange = (value: string) => {
     if (isCompleted) return;
 
+    let newStart = startTime;
     if (!startTime && value.length > 0) {
-      setStartTime(Date.now());
+      newStart = Date.now();
+      setStartTime(newStart);
     }
 
     setInputValue(value);
 
-    if (value === targetText) {
-      const timeSpent = startTime ? Date.now() - startTime : 1000;
-      const evalResult = evaluateTyping(value, targetText, timeSpent, currentPhrase.difficulty);
-      setResult({
-        wpm: evalResult.wpm,
-        accuracy: evalResult.accuracy,
-        quality: evalResult.quality,
-        recovery: evalResult.recovery,
-        timeMs: timeSpent,
-      });
-      setIsCompleted(true);
-    } else if (value.length >= targetText.length) {
-      const timeSpent = startTime ? Date.now() - startTime : 1000;
-      const evalResult = evaluateTyping(value, targetText, timeSpent, currentPhrase.difficulty);
-      setResult({
-        wpm: evalResult.wpm,
-        accuracy: evalResult.accuracy,
-        quality: evalResult.quality,
-        recovery: evalResult.recovery,
-        timeMs: timeSpent,
-      });
-      setIsCompleted(true);
+    if (value.length >= targetText.length) {
+      finishTyping(value, currentPhrase, newStart);
+    }
+  };
+
+  const handleSkip = () => {
+    if (!isCompleted) {
+      finishTyping(inputValue, currentPhrase, startTime);
     }
   };
 
@@ -79,6 +104,7 @@ export default function TypingModal() {
   };
 
   const handleClose = () => {
+    clearTimer();
     setActiveService(null);
   };
 
@@ -100,17 +126,8 @@ export default function TypingModal() {
     });
   };
 
-  const currentElapsed = startTime ? Math.floor((Date.now() - startTime) / 1000) : 0;
-  const [, forceUpdate] = useState(0);
-  useEffect(() => {
-    if (!isCompleted && startTime) {
-      const timer = setInterval(() => forceUpdate(x => x + 1), 100);
-      return () => clearInterval(timer);
-    }
-  }, [isCompleted, startTime]);
-
   return (
-    <div className="modal-overlay" onClick={!isCompleted ? undefined : undefined}>
+    <div className="modal-overlay z-[60]">
       <div className="modal-content max-w-xl animate-pop-in" onClick={(e) => e.stopPropagation()}>
         <div className="flex justify-between items-start mb-6">
           <div className="flex items-center gap-3">
@@ -137,7 +154,7 @@ export default function TypingModal() {
             </span>
             <div className="flex items-center gap-1 text-sm text-gray-500">
               <Clock className="w-4 h-4" />
-              <span>{currentElapsed}s</span>
+              <span>{elapsed}s</span>
             </div>
           </div>
 
@@ -153,7 +170,7 @@ export default function TypingModal() {
           </div>
         </div>
 
-        <div className="mb-6">
+        <div className="mb-4">
           <input
             ref={inputRef}
             type="text"
@@ -169,14 +186,39 @@ export default function TypingModal() {
           />
         </div>
 
+        {!isCompleted && (
+          <div className="mb-4 text-right">
+            <button
+              onClick={handleSkip}
+              className="text-xs text-gray-400 hover:text-orange transition-colors flex items-center gap-1 ml-auto"
+            >
+              <SkipForward className="w-3 h-3" />
+              提前结算
+            </button>
+          </div>
+        )}
+
         {isCompleted && result && (
           <div className="animate-slide-up">
-            <div className="bg-gradient-to-br from-mint/20 to-orange-light/30 rounded-cat p-6 border-2 border-mint/40 mb-4">
+            <div className={`rounded-cat p-6 border-2 mb-4 ${
+              result.accuracy >= 0.75
+                ? 'bg-gradient-to-br from-mint/20 to-orange-light/30 border-mint/40'
+                : result.accuracy >= 0.4
+                ? 'bg-gradient-to-br from-yellow-100 to-orange-50 border-orange-light/60'
+                : 'bg-gradient-to-br from-red-50 to-orange-50 border-red-200/60'
+            }`}>
               <div className="text-center mb-4">
                 <p className="text-4xl mb-2">{getQualityStars(result.quality)}</p>
-                <p className="font-display text-2xl text-mint-dark">
-                  {result.quality === 3 ? '完美服务！' : result.quality === 2 ? '做得不错！' : '还需加油～'}
+                <p className={`font-display text-2xl ${
+                  result.accuracy >= 0.75 ? 'text-mint-dark' : result.accuracy >= 0.4 ? 'text-orange-dark' : 'text-red-500'
+                }`}>
+                  {result.accuracy >= 0.95 ? '完美服务！' :
+                   result.accuracy >= 0.75 ? '做得不错！' :
+                   result.accuracy >= 0.4 ? '还需加油～' : '很糟糕...'}
                 </p>
+                {result.accuracy < 0.4 && (
+                  <p className="text-xs text-red-400 mt-1">准确率太低，状态恢复很少哦</p>
+                )}
               </div>
 
               <div className="grid grid-cols-3 gap-4 text-center">
